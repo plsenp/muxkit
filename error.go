@@ -2,6 +2,7 @@ package muxkit
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -93,6 +94,13 @@ type ErrorBody struct {
 // ErrorMapper 把任意 error 翻译成状态码和响应体。
 // 默认实现见 DefaultErrorMapper。
 type ErrorMapper func(r *http.Request, err error) (int, any)
+
+// writeJSONError 写出统一的 JSON 错误体。供默认 404/405 和 Recovery 使用。
+func writeJSONError(w http.ResponseWriter, code int, body ErrorBody) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(body)
+}
 
 // StatusCodeOf 是一个小工具，便于自定义 ErrorMapper 复用默认规则。
 func StatusCodeOf(err error) int {

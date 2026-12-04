@@ -19,6 +19,7 @@ import (
 	"path"
 	"reflect"
 	"strings"
+	"sync"
 )
 
 // HandlerFunc 是库唯一支持的 handler 形状，与 grpc 生成的方法签名一致。
@@ -34,7 +35,12 @@ type Router struct {
 	root   *Router
 
 	routes []*RouteMeta
-	mws    []Middleware
+	mws    []Middleware // 当前 Router/Group 的 scoped 中间件
+
+	globalMws     []Middleware // 只存在于 root，所有请求都执行
+	frozen        bool         // 路由注册或首次 ServeHTTP 后冻结配置
+	globalOnce    sync.Once
+	globalHandler http.Handler
 
 	binder     Binder
 	validator  Validator
@@ -42,6 +48,9 @@ type Router struct {
 	errMapper  ErrorMapper
 	strictBody bool
 	maxBody    int64
+
+	notFound         http.HandlerFunc
+	methodNotAllowed http.HandlerFunc
 }
 
 // Option 配置 Router。
@@ -59,10 +68,21 @@ func WithRenderer(r2 Renderer) Option { return func(r *Router) { r.renderer = r2
 // WithErrorMapper 替换错误到状态码的映射。
 func WithErrorMapper(f ErrorMapper) Option { return func(r *Router) { r.errMapper = f } }
 
-// WithMiddleware 追加中间件。必须在注册路由之前调用——
-// 中间件是在注册那一刻织入的，之后追加不会影响已注册的路由。
+// WithMiddleware 追加全局中间件。全局中间件在 ServeHTTP 外层执行，
+// 覆盖匹配路由、404/405，以及通过 Mux() 挂载的原始 handler。
+// 必须在注册路由或首次 ServeHTTP 之前配置；之后用 Use 追加会 panic。
 func WithMiddleware(mws ...Middleware) Option {
-	return func(r *Router) { r.mws = append(r.mws, mws...) }
+	return func(r *Router) { r.globalMws = append(r.globalMws, mws...) }
+}
+
+// WithNotFoundHandler 设置未匹配路由的处理器。传 nil 恢复 net/http 默认文本响应。
+func WithNotFoundHandler(h http.HandlerFunc) Option {
+	return func(r *Router) { r.notFound = h }
+}
+
+// WithMethodNotAllowedHandler 设置方法不匹配的处理器。传 nil 恢复 net/http 默认文本响应。
+func WithMethodNotAllowedHandler(h http.HandlerFunc) Option {
+	return func(r *Router) { r.methodNotAllowed = h }
 }
 
 // WithStrictBody 控制请求体是否拒绝未知字段。默认开启。
@@ -83,9 +103,11 @@ func WithMaxBodyBytes(n int64) Option {
 // New 创建 Router。
 func New(opts ...Option) *Router {
 	rt := &Router{
-		mux:        http.NewServeMux(),
-		strictBody: true,
-		maxBody:    DefaultMaxBodyBytes,
+		mux:              http.NewServeMux(),
+		strictBody:       true,
+		maxBody:          DefaultMaxBodyBytes,
+		notFound:         defaultNotFoundHandler,
+		methodNotAllowed: defaultMethodNotAllowedHandler,
 	}
 	for _, o := range opts {
 		o(rt)
@@ -107,6 +129,8 @@ func New(opts ...Option) *Router {
 }
 
 // Group 派生一个带路径前缀的子路由，与主路由共享同一个 ServeMux。
+// Group 复制父 Router 当时的 scoped 中间件；全局中间件只存在于 root，
+// 由 ServeHTTP 统一执行，不会复制到 Group。
 func (rt *Router) Group(prefix string) *Router {
 	base := rt.prefix
 	if base == "" {
@@ -146,8 +170,18 @@ func joinPaths(base, relative string) string {
 	return joined
 }
 
-// Use 追加中间件，只在后续注册的路由上生效。
+// Use 追加中间件。
+// root Router 上的 Use 追加全局中间件，作用于所有请求（含 404/405 和 Mux 原始 handler）；
+// Group 上的 Use 只作用于该 Group 后续注册的路由。
+// 路由注册或首次 ServeHTTP 之后调用会 panic。
 func (rt *Router) Use(mws ...Middleware) {
+	if rt.frozen {
+		panic("muxkit: Use must be called before routes are registered or serving starts")
+	}
+	if rt == rt.rootRouter() {
+		rt.globalMws = append(rt.globalMws, mws...)
+		return
+	}
 	rt.mws = append(rt.mws, mws...)
 }
 
@@ -159,8 +193,33 @@ func (rt *Router) rootRouter() *Router {
 }
 
 // ServeHTTP 让 Router 本身就是一个 http.Handler。
+// 全局中间件在这里统一包裹 ServeMux，因此 404/405 和 Mux 原始 handler 也会经过它们。
 func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	rt.mux.ServeHTTP(w, r)
+	root := rt.rootRouter()
+	root.frozen = true
+	root.globalOnce.Do(func() {
+		var h http.Handler = http.HandlerFunc(root.serveMux)
+		for i := len(root.globalMws) - 1; i >= 0; i-- {
+			h = root.globalMws[i](h)
+		}
+		root.globalHandler = h
+	})
+	root.globalHandler.ServeHTTP(w, r)
+}
+
+// serveMux 执行实际的 ServeMux 匹配，并在需要时把 404/405 转成自定义响应。
+func (rt *Router) serveMux(w http.ResponseWriter, r *http.Request) {
+	if rt.notFound == nil && rt.methodNotAllowed == nil {
+		rt.mux.ServeHTTP(w, r)
+		return
+	}
+	ew := &errorResponseWriter{
+		ResponseWriter:   w,
+		r:                r,
+		notFound:         rt.notFound,
+		methodNotAllowed: rt.methodNotAllowed,
+	}
+	rt.mux.ServeHTTP(ew, r)
 }
 
 // Mux 暴露底层 ServeMux，便于挂载非 muxkit 的 handler。
@@ -180,10 +239,12 @@ func (rt *Router) Routes() []*RouteMeta { return rt.rootRouter().routes }
 //
 // mws 是只作用于这一条路由的中间件。鉴权、限流这类东西基本都不该全站统一，
 // 所以注册时直接带上，比事后靠路径前缀去匹配要可靠。
-// 执行顺序是：Router 级（Use/WithMiddleware）→ 路由级 mws → handler。
+// 执行顺序是：全局中间件（ServeHTTP）→ Group scoped（rt.mws）→ 路由级 mws → handler。
 // 全局在外层，是为了让 recover、access log 这类能兜住路由级中间件自己出的问题。
 func (rt *Router) Handle[Req, Resp any](method, pattern string, h HandlerFunc[Req, Resp], mws ...Middleware) *Route[Req, Resp] {
 	root := rt.rootRouter()
+	rt.frozen = true
+	root.frozen = true
 	full := joinPaths(rt.prefix, pattern)
 	key := method + " " + full
 
@@ -198,7 +259,7 @@ func (rt *Router) Handle[Req, Resp any](method, pattern string, h HandlerFunc[Re
 	var handler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rt.serve(w, r, h, meta)
 	})
-	// 先包路由级（内层），再包全局级（外层）
+	// 先包路由级（内层），再包 Group scoped（外层）
 	for i := len(mws) - 1; i >= 0; i-- {
 		handler = mws[i](handler)
 	}
