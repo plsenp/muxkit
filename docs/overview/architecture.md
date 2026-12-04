@@ -84,7 +84,8 @@ ServeHTTP
 | 全局/ scoped 中间件分层 | 全局在 ServeHTTP 外层；scoped 注册时织入；`Use` 后置会 panic |
 | 绑定模式互斥 | 有 `Params`/`Body` 就不再读 tag；`BindFunc` 再优先 |
 | 404/405 默认 JSON | 全局中间件覆盖；可用 NotFound/MethodNotAllowed 定制 |
-| OpenAPI adapter 绕过路由处理 | `kinopenapi.Serve` 只经过全局中间件，不经过路由级中间件、绑定和 ErrorMapper |
+| 注册期 fail fast | nil handler/BindFunc、空 method/pattern/参数名 panic；失败不写入 `Routes()` |
+| OpenAPI adapter 绕过路由处理 | `kinopenapi.Serve` 只经过全局中间件；文档在 `Serve` 调用时构建并缓存 |
 
 ## 怎么验证
 
@@ -101,6 +102,8 @@ go test ./...
 - `muxkit_test.go` 覆盖中间件顺序、冲突 panic、BindFunc、Renderer 覆盖和 HandlerContext 响应头。
 - `first_batch_test.go` 覆盖请求体上限、header 大小写、5xx 隐藏、Group 拼接、nil 安全。
 - `second_batch_test.go` 覆盖全局中间件、404/405、自定义错误处理器和 Recovery。
+- `third_batch_test.go` 覆盖嵌入字段绑定、注册失败回滚、注册期校验。
+- `bench_test.go` 提供路由分发和 explicit 绑定的性能基线。
 
 ## 相关
 

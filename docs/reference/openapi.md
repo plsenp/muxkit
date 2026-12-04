@@ -35,8 +35,9 @@ kinopenapi.Serve(r, "/openapi.json", &openapi3.Info{Title: "用户服务", Versi
 )
 ```
 
-- `Build` 返回 `*openapi3.T`，适合自己序列化或后处理。
-- `Serve` 直接挂一个 `GET pattern` 到 `r.Mux()`；每次请求重新 Build，文档随代码更新。
+- `Build` 返回 `*openapi3.T`，适合自己序列化、后处理或动态生成。
+- `Serve` 在调用时构建一次文档并缓存 JSON，挂到 `r.Mux()` 的 `GET pattern` 上；必须在所有 muxkit 路由注册完成后调用。
+- `Serve` 构建/校验/序列化失败会 panic，避免把坏文档留到线上。
 - 适配器是独立 module，依赖 `github.com/getkin/kin-openapi`；核心不依赖它。
 
 ## 从路由元数据推导什么
@@ -53,7 +54,7 @@ kinopenapi.Serve(r, "/openapi.json", &openapi3.Info{Title: "用户服务", Versi
 | 错误响应 | default，schema 为 `muxkit.ErrorBody` |
 | components/schemas | 具名 struct 进入 components；循环引用收敛为 `$ref` |
 
-`paramsFromTags` 只扫描 Req 的顶层字段；嵌套字段用显式 `ParamSpec`（`Path/Query/Header`）并写字段路径。嵌入结构体目前不会按 `encoding/json` 语义展开，path/query tag 和 schema 可能漏字段（已知问题）。
+`paramsFromTags` 扫描 Req 的 JSON 可见字段，并展开匿名嵌入；非匿名嵌套字段仍用显式 `ParamSpec`（`Path/Query/Header`）并写字段路径。嵌入字段的 `json:"-"` 不会进入 schema，但 path/query/header tag 仍可用于参数推导。
 
 ## Schema 映射
 
@@ -92,6 +93,7 @@ protobuf well-known types 只对三个类型做特殊处理（按类型全名匹
 
 - 成功响应固定 200；handler 里 `SetStatus(201)` 不会反映到文档。
 - requestBody 固定 `application/json`；form/multipart 不会生成对应 content。
+- `Serve` 使用缓存的文档；`Serve` 之后新增路由不会反映，需要重新构建/启动。动态文档请直接用 `Build`。
 - `Serve` 直接使用底层 `Mux`，只经过全局中间件；绕过路由级中间件、绑定、错误映射和 `HandlerContext`。
 - protobuf 路线的参数映射写在 `google.api.http` 里，kinopenapi 的反射推导看不到；用 `WithRouteFilter` 排除，文档交给 gnostic。
 - 不支持安全方案、回调、links 等 OpenAPI 特性；需要时对 `Build` 返回的文档做后处理。
@@ -103,7 +105,7 @@ cd adapter/kinopenapi && go test ./...
 cd example && go test ./...
 ```
 
-覆盖点：`TestBuild_PassesOpenAPIValidation`、`TestBuild_PathsAndParameters`、`TestBuild_RequestBodyAndComponents`、`TestBuild_CircularReference`、`TestToOpenAPIPath`、`TestServe`、`example` 的 `TestOpenAPI_LegacyOnly`。
+覆盖点：`TestBuild_PassesOpenAPIValidation`、`TestBuild_PathsAndParameters`、`TestBuild_RequestBodyAndComponents`、`TestBuild_CircularReference`、`TestToOpenAPIPath`、`TestServe`、`TestBuild_EmbeddedSchemaAndParams`、`TestServe_BuildsOnce`、`example` 的 `TestOpenAPI_LegacyOnly`。
 
 ## 相关
 

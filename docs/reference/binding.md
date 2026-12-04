@@ -55,6 +55,7 @@ r.GET("/users/{id}", handler).
 规则：
 
 - 字段路径用 `.` 分隔，如 `User.ID`；先按 Go 字段名找，找不到再按 `json` tag 名找。
+- 匿名嵌入字段也会展开；`Base.ID` 和直接用 `ID`/JSON 名都可以定位。
 - 沿途遇到 nil 指针会自动分配；参数缺失时直接跳过，不会分配，因此 optional 指针保持 nil。
 - query 重复参数（`?tag=a&tag=b`）写入 slice；单值取第一个。
 - `[]byte` 参数按 base64 解码。
@@ -74,9 +75,9 @@ type GetUserReq struct {
 - `path`、`query`、`header`、`form` 是默认 Binder 识别的 tag。
 - `header` tag 大小写不敏感：内部会把 tag 名映射到 canonical header 名，`x-token`、`X-Token`、`X-TOKEN` 都能命中 `X-Token`。
 - tag 值取逗号前的名字；空名字回退到字段名；`-` 表示跳过。
+- 匿名嵌入结构体会按 `encoding/json` 语义展开；嵌入字段的 `path/query/header` tag 都会参与绑定。
 - 不写 `Body(...)` 时，`POST`、`PUT`、`PATCH` 默认读 body，其他方法不读。要给 GET 等方法显式读 body，使用 `.Body(...)`，那会切到显式模式。
 - body 先解码，path/query/header 依次覆盖。
-- path tag 的扫描目前只看顶层字段；嵌入结构体里的 `path` tag 不会被收集，需要显式 `.Path(...)` 或把字段放在顶层（已知问题）。
 - path 参数通过 `r.PathValue` 收集后交给 form 解码器；query/header 用 `go-playground/form`。
 - 指针字段同样支持：没传保持 nil，传了零值也会分配。
 - `WithStrictBody(false)` 关闭 JSON 未知字段拒绝，只影响默认 Binder。
@@ -142,7 +143,7 @@ go test ./...
 (cd example && go test ./...)
 ```
 
-覆盖点：`TestGET_PathQueryHeaderBinding`、`TestGET_QueryTypes`、`TestPOST_BodyBinding`、`TestPOST_StrictBodyRejectsUnknownField`、`TestHeaderTag_CaseInsensitive`、`TestMaxBodyBytes_DefaultOversize`、`TestMaxBodyBytes_CustomLimitAndChunkedBody`、`TestJSONBody_TrailingDataRejected`、`TestExplicitBinding_PointerFields`、`TestExplicitBinding_AbsentPointerStaysNil`、`TestExplicitBinding_ZeroValueIsPresent`、`TestTagBinding_PointerFields`、`example/optional_test.go`。
+覆盖点：`TestGET_PathQueryHeaderBinding`、`TestGET_QueryTypes`、`TestPOST_BodyBinding`、`TestPOST_StrictBodyRejectsUnknownField`、`TestHeaderTag_CaseInsensitive`、`TestMaxBodyBytes_DefaultOversize`、`TestMaxBodyBytes_CustomLimitAndChunkedBody`、`TestJSONBody_TrailingDataRejected`、`TestEmbeddedStructBinding`、`TestExplicitBinding_EmbeddedJSONName`、`TestFieldType_EmbeddedAndJSONName`、`TestExplicitBinding_PointerFields`、`TestExplicitBinding_AbsentPointerStaysNil`、`TestExplicitBinding_ZeroValueIsPresent`、`TestTagBinding_PointerFields`、`example/optional_test.go`。
 
 ## 相关
 

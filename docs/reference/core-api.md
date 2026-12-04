@@ -64,7 +64,7 @@ r := muxkit.New()
 | `Mux() *http.ServeMux` | 暴露底层 Mux，挂非 muxkit handler；只经过全局中间件 |
 | `Routes() []*RouteMeta` | 返回根 Router 的全部路由元数据，主要给文档生成器 |
 
-`Routes()` 返回内部切片，调用方只读；不要修改元素或追加。
+`Routes()` 返回内部切片，调用方只读；不要修改元素或追加。注册失败（冲突/非法 pattern/中间件 panic）不会留下 `RouteMeta`；nil handler、nil `BindFunc`、空 method/pattern、空参数名/字段路径都会在注册期 panic。
 
 ## Route 链式方法
 
@@ -167,7 +167,7 @@ muxkit.Ctx(ctx).Header().Add("Set-Cookie", "k=v; HttpOnly")
 go test ./...
 ```
 
-覆盖点：`TestMiddlewareOrder_GlobalThenRoute`、`TestRouteLevelMiddleware_IsScoped`、`TestRouteMiddleware_CanShortCircuitBeforeBinding`、`TestGlobalMiddlewareRunsOnNotFoundAndMethodNotAllowed`、`TestGlobalMiddlewareRunsOnRawMuxHandler`、`TestGlobalMiddlewareRunsOnceForGroupRoute`、`TestUseAfterRoutePanics`、`TestGroupUseAfterRoutePanics`、`TestGroupMiddlewareScoped`、`TestCustomNotFoundAndMethodNotAllowed`、`TestNotFoundNilFallsBackToStdlib`、`TestRecovery`、`TestRecoveryErrAbortHandler`、`TestRecoveryWithHandler`、`TestDuplicateRoute_Panics`、`TestOverlappingPatterns_MostSpecificWins`、`TestAmbiguousConflict_Panics`、`TestCrossGroupConflict_Panics`、`TestGroup_Prefix`、`TestGroup_PathJoinNormalizesSlashes`、`TestHostPatternPreserved`、`TestHandlerContext_NilSafe`、`TestRoutes_ExposesMetadata`。
+覆盖点：`TestMiddlewareOrder_GlobalThenRoute`、`TestRouteLevelMiddleware_IsScoped`、`TestRouteMiddleware_CanShortCircuitBeforeBinding`、`TestGlobalMiddlewareRunsOnNotFoundAndMethodNotAllowed`、`TestGlobalMiddlewareRunsOnRawMuxHandler`、`TestGlobalMiddlewareRunsOnceForGroupRoute`、`TestUseAfterRoutePanics`、`TestGroupUseAfterRoutePanics`、`TestGroupMiddlewareScoped`、`TestCustomNotFoundAndMethodNotAllowed`、`TestNotFoundNilFallsBackToStdlib`、`TestRecovery`、`TestRecoveryErrAbortHandler`、`TestRecoveryWithHandler`、`TestDuplicateRoute_Panics`、`TestDuplicateRouteDoesNotLeaveMetadata`、`TestNilHandlerPanicsAtRegistration`、`TestNilBindFuncPanics`、`TestEmptyParamPanics`、`TestEmptyPatternPanics`、`TestOverlappingPatterns_MostSpecificWins`、`TestAmbiguousConflict_Panics`、`TestCrossGroupConflict_Panics`、`TestGroup_Prefix`、`TestGroup_PathJoinNormalizesSlashes`、`TestHostPatternPreserved`、`TestHandlerContext_NilSafe`、`TestRoutes_ExposesMetadata`。
 
 ## 相关
 

@@ -21,6 +21,8 @@ related: overview-architecture, core-api, binding, rendering, error-mapping, val
 | 理解整体结构和请求生命周期 | [overview-architecture](../overview/architecture.md) |
 | 新增/修改 Router、Route API | [core-api](../reference/core-api.md) |
 | 改 path/query/header/body 绑定 | [binding](../reference/binding.md)、[ADR 0004](../adr/adr-0004-binding-modes.md) |
+| 改嵌入字段/反射寻址 | [binding](../reference/binding.md)、`internal/reflectx` |
+| 改注册/校验/路由元数据 | [core-api](../reference/core-api.md) |
 | 改错误状态码或响应体 | [error-mapping](../reference/error-mapping.md) |
 | 改响应渲染、HandlerContext | [rendering](../reference/rendering.md) |
 | 接入或修改校验器 | [validation](../reference/validation.md) |
@@ -36,7 +38,8 @@ related: overview-architecture, core-api, binding, rendering, error-mapping, val
 | `router.go` | Router、Option、注册方法、请求生命周期、全局中间件 |
 | `route.go` | RouteMeta、ParamSpec/BodySpec、链式 API、BindFunc |
 | `binder.go` | 默认 Binder：tag 模式、显式模式、请求体解码 |
-| `field.go` | 字段路径寻址、类型提取、字符串到字段的转换 |
+| `field.go` | 字段路径寻址、索引缓存、类型提取、字符串到字段的转换 |
+| `internal/reflectx` | JSON 可见字段遍历、匿名嵌入展开、字段查找 |
 | `error.go` | HTTPError、BindError、ValidationError、默认错误映射 |
 | `notfound.go` | 默认 404/405 JSON、自定义 handler、ResponseWriter 包装 |
 | `recovery.go` | Recovery / RecoveryWithHandler |
@@ -57,6 +60,7 @@ go test ./...
 (cd example && go test ./...)
 go run ./tools/docsgen -check
 go run ./tools/issue check
+go test -bench . -benchmem
 ```
 
 ## 改代码时的硬约束
@@ -66,6 +70,9 @@ go run ./tools/issue check
 - 全局中间件在 `ServeHTTP` 外层执行，覆盖 404/405 和 `Mux()` 原始 handler；root 的 `Use`/`WithMiddleware` 必须在路由注册或首次服务前配置，否则 panic。
 - Group 的 `Use` 是 scoped 中间件，注册该组路由后调用会 panic。
 - 默认 404/405 是 JSON；改默认行为时要同步错误文档和测试。
+- 注册期必须 fail fast：nil handler/BindFunc、空 method/pattern、空参数名/字段路径都 panic；注册失败不能污染 `Routes()`。
+- 嵌入结构体字段遍历统一走 `internal/reflectx`；不要在两处各写一套反射。
+- `kinopenapi.Serve` 在调用时构建一次；新增路由后需要重新构建/重启。
 - 三种绑定模式互斥；不要在 tag 模式里混入显式 `Params`/`Body` 的预期。
 - `BindFunc` 优先级高于自定义 `Binder`。
 - 默认 Binder 的 JSON 请求体上限是 1 MiB；protobuf 生成绑定不应用该上限。
