@@ -22,6 +22,7 @@
 | ID | 优先级 | 领域 | 标题 | 负责人 | 更新 |
 |---|---|---|---|---|---|
 | [issue-0001](0001-first-batch-correctness-fixes.md) | P0 | binding, rendering, errors, routing | 第一批：绑定/渲染/错误处理正确性修复 | shen | 2026-12-04 |
+| [issue-0002](0002-global-middleware-and-error-handlers.md) | P1 | middleware, errors, routing | 第二批：全局中间件、404/405 与 Recovery | shen | 2026-12-04 |
 
 ## Wontfix(最近 30 天)
 

@@ -66,6 +66,7 @@ func main() {
 | 需要 | 看 |
 |---|---|
 | 路由注册、Group、中间件 | [core-api](../reference/core-api.md) |
+| 自定义 404/405、Recovery | [core-api](../reference/core-api.md)、[error-mapping](../reference/error-mapping.md) |
 | path/query/header/body 规则 | [binding](../reference/binding.md) |
 | 错误状态码与响应体 | [error-mapping](../reference/error-mapping.md) |
 | 自定义状态码/响应头/渲染 | [rendering](../reference/rendering.md) |

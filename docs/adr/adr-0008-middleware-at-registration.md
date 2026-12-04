@@ -2,17 +2,20 @@
 id: adr-0008-middleware-at-registration
 title: "ADR 0008: 中间件在注册时织入"
 type: adr
-status: active
+status: deprecated
 area: middleware
 owners: shen
 updated: 2026-12-04
-related: core-api, adr-0002-grpc-handler-signature
+related: core-api, adr-0002-grpc-handler-signature, adr-0009-global-middleware
 ---
 
 # ADR 0008: 中间件在注册时织入
 
-> TL;DR: 注册路由时把中间件包进 handler；全局在外层、路由级在内层；`Use` 只影响后续路由。
-> 状态：已采纳 ｜ 负责人：shen ｜ 核对：2026-12-04
+> TL;DR: 注册路由时把 scoped/路由级中间件包进 handler；全局中间件已移到 `ServeHTTP` 外层（见 ADR 0009）。
+> 状态：部分被 [ADR 0009](adr-0009-global-middleware.md) 取代 ｜ 负责人：shen ｜ 核对：2026-12-04
+
+> 修订说明：本 ADR 的“全局中间件也在注册时织入”已被 ADR 0009 取代。
+> 目前只有 Group scoped 和路由级中间件在注册时织入；全局中间件在 `ServeHTTP` 外层包裹 `ServeMux`。
 
 ## Context
 

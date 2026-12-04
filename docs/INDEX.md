@@ -41,7 +41,8 @@
 | [`adr-0005-protobuf-codegen`](adr/adr-0005-protobuf-codegen.md) | ADR 0005: protobuf 路线用代码生成绑定 | active | protobuf | shen | 2026-12-04 |
 | [`adr-0006-adapter-modules`](adr/adr-0006-adapter-modules.md) | ADR 0006: 适配器独立 module | active | architecture | shen | 2026-12-04 |
 | [`adr-0007-registration-panic`](adr/adr-0007-registration-panic.md) | ADR 0007: 路由冲突直接 panic | active | routing | shen | 2026-12-04 |
-| [`adr-0008-middleware-at-registration`](adr/adr-0008-middleware-at-registration.md) | ADR 0008: 中间件在注册时织入 | active | middleware | shen | 2026-12-04 |
+| [`adr-0008-middleware-at-registration`](adr/adr-0008-middleware-at-registration.md) | ADR 0008: 中间件在注册时织入 | deprecated | middleware | shen | 2026-12-04 |
+| [`adr-0009-global-middleware`](adr/adr-0009-global-middleware.md) | ADR 0009: 全局中间件覆盖未匹配路由 | active | middleware | shen | 2026-12-04 |
 
 ## 维护
 

@@ -7,7 +7,7 @@ area: architecture
 owners: shen
 updated: 2026-12-04
 review_after: 2027-03-01
-related: core-api, binding, rendering, error-mapping, validation, openapi, protoc-plugin, adr-0001-serve-mux, adr-0006-adapter-modules
+related: core-api, binding, rendering, error-mapping, validation, openapi, protoc-plugin, adr-0001-serve-mux, adr-0006-adapter-modules, adr-0009-global-middleware
 ---
 
 # 系统架构与请求生命周期
@@ -54,22 +54,24 @@ related: core-api, binding, rendering, error-mapping, validation, openapi, proto
 ## 请求生命周期
 
 ```text
-http.ServeMux 匹配
-  → 全局中间件（Router 级）
-  → 路由级中间件
-  → serve
-      1. 创建 HandlerContext，注入 request context
-      2. 绑定：meta.bind（BindFunc）> 路由级 Binder > 全局 Binder
-      3. 校验：路由级 Validator > 全局 Validator
-      4. 调用 handler
-      5. 渲染：路由级 Renderer > 全局 Renderer
-  → 任一步返回 error：ErrorMapper → writeError（应用 HandlerContext 头）
+ServeHTTP
+  → 全局中间件
+  → http.ServeMux 匹配
+      匹配路由 → Group scoped 中间件 → 路由级中间件 → serve
+        1. 创建 HandlerContext，注入 request context
+        2. 绑定：meta.bind（BindFunc）> 路由级 Binder > 全局 Binder
+        3. 校验：路由级 Validator > 全局 Validator
+        4. 调用 handler
+        5. 渲染：路由级 Renderer > 全局 Renderer
+        任一步返回 error：ErrorMapper → writeError（应用 HandlerContext 头）
+      未匹配 → 404/405 默认 JSON 或自定义 handler
 ```
 
 关键顺序：
 
-- 中间件在绑定之前执行，所以鉴权失败可以直接短路，不解析 body。
-- 中间件在注册路由那一刻织入；`Use`/`WithMiddleware` 之后追加不会影响已注册路由。见 [ADR 0008](../adr/adr-0008-middleware-at-registration.md)。
+- 全局中间件在 `ServeHTTP` 外层执行，覆盖匹配路由、404/405 和 `Mux()` 原始 handler。
+- scoped/路由级中间件在绑定之前执行，所以鉴权失败可以直接短路，不解析 body。
+- `Use` 在路由注册或首次 `ServeHTTP` 后 panic；Group 只复制当时的 scoped 中间件。见 [ADR 0009](../adr/adr-0009-global-middleware.md)。
 - body 先解码，path/query 后覆盖，因此路径参数不会被 body 的零值抹掉。
 - 成功路径和错误路径都会应用 `HandlerContext` 里的响应头。
 
@@ -79,9 +81,10 @@ http.ServeMux 匹配
 |---|---|
 | Go 1.27+ | 注册 API 使用泛型方法；低版本无法编译 |
 | 路由冲突 panic | 启动阶段暴露程序员错误，不兜底 500 |
-| 中间件注册时织入 | 必须在注册前配置；Group 只复制当时的中间件 |
+| 全局/ scoped 中间件分层 | 全局在 ServeHTTP 外层；scoped 注册时织入；`Use` 后置会 panic |
 | 绑定模式互斥 | 有 `Params`/`Body` 就不再读 tag；`BindFunc` 再优先 |
-| OpenAPI adapter 绕过 Router | `kinopenapi.Serve` 直接挂底层 Mux，不经过中间件 |
+| 404/405 默认 JSON | 全局中间件覆盖；可用 NotFound/MethodNotAllowed 定制 |
+| OpenAPI adapter 绕过路由处理 | `kinopenapi.Serve` 只经过全局中间件，不经过路由级中间件、绑定和 ErrorMapper |
 
 ## 怎么验证
 
@@ -96,6 +99,8 @@ go test ./...
 - `example/main_test.go` 覆盖两条路线的绑定、校验和 OpenAPI 过滤。
 - `example/optional_test.go` 覆盖 proto3 optional 的 presence 语义。
 - `muxkit_test.go` 覆盖中间件顺序、冲突 panic、BindFunc、Renderer 覆盖和 HandlerContext 响应头。
+- `first_batch_test.go` 覆盖请求体上限、header 大小写、5xx 隐藏、Group 拼接、nil 安全。
+- `second_batch_test.go` 覆盖全局中间件、404/405、自定义错误处理器和 Recovery。
 
 ## 相关
 
@@ -105,3 +110,4 @@ go test ./...
 - [error-mapping](../reference/error-mapping.md)
 - [ADR 0001：基于 ServeMux](../adr/adr-0001-serve-mux.md)
 - [ADR 0006：适配器独立 module](../adr/adr-0006-adapter-modules.md)
+- [ADR 0009：全局中间件与 404/405](../adr/adr-0009-global-middleware.md)

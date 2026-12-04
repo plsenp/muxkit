@@ -48,15 +48,16 @@ go run ./tools/docsgen -check
 
 | 现象 | 先查 |
 |---|---|
-| 404 | pattern 是否以 `/` 开头；Group 前缀是否正确拼接；方法是否匹配。`GET` 注册同时匹配 `HEAD`。 |
-| 405 | ServeMux 找到了路径但没有该方法；检查注册的 method。 |
+| 404 | 默认返回 JSON `not_found`；检查 pattern、Group 前缀、method。`GET` 注册同时匹配 `HEAD`。全局中间件会执行。 |
+| 405 | 默认返回 JSON `method_not_allowed` 并带 `Allow`；检查注册的 method。 |
 | 400 + `invalid_argument` | 绑定失败：query/path 类型不对、JSON 未知字段（默认 strict）、不支持的 Content-Type、JSON 尾随数据。见 [binding](../reference/binding.md)。 |
 | 413 + `request_too_large` | 请求体超过默认 Binder 的上限；默认 1 MiB，可用 `WithMaxBodyBytes` 调整。 |
 | 422 + `details` | 校验失败：看 `details[].field/message`；默认校验器是 Nop，需要显式接入。见 [validation](../reference/validation.md)。 |
-| 500 + `internal` | 未识别的业务错误或 5xx `HTTPError`；响应故意隐藏内部细节，去服务日志看原始 error。 |
+| 500 + `internal` | 未识别的业务错误、5xx `HTTPError` 或 Recovery 捕获的 panic；响应故意隐藏内部细节，去服务日志看原始 error。 |
 | OpenAPI 里没有 protobuf 路由 | 预期行为。protobuf 参数映射在 `google.api.http` 里，反射推导看不到；用 `WithRouteFilter` 排除，文档交给 gnostic。见 [openapi](../reference/openapi.md)。 |
-| OpenAPI 端点没经过中间件 | `kinopenapi.Serve` 直接挂在底层 `ServeMux` 上，绕过 Router 的中间件和错误映射。 |
+| OpenAPI 端点没经过路由级中间件 | `kinopenapi.Serve` 挂在底层 `ServeMux` 上：全局中间件会执行，但路由级中间件、绑定和 `ErrorMapper` 不会。 |
 | protoc 生成失败 | 检查 `body` 是否指向 message 字段或 `*`，path 参数是否在 message 中存在；插件必须支持 proto3 optional。见 [protoc-plugin](../reference/protoc-plugin.md)。 |
+| panic 被 Recovery 捕获 | 默认返回 500 JSON `internal`；需要日志/上报时用 `RecoveryWithHandler`。panic 发生在响应已写出之后无法修复。 |
 | 请求体太大被拒绝 | 默认 Binder 的 JSON 上限是 1 MiB，超限返回 413；用 `WithMaxBodyBytes` 调整。protobuf 生成绑定直接 `io.ReadAll`，不读取这个配置，需要中间件/网关限制。 |
 
 ## 升级注意

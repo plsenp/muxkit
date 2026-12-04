@@ -22,8 +22,9 @@ related: overview-architecture, core-api, openapi, protoc-plugin
 | 参数绑定 | path / query / header / JSON、form、multipart body |
 | 可插拔校验 | `Validator` 接口；默认不校验 |
 | 可插拔渲染 | `Renderer` 接口；JSON 与 protojson 两套默认实现 |
-| 错误映射 | 业务错误 → HTTP 状态码 + 统一 JSON 错误体 |
-| 标准中间件 | `func(http.Handler) http.Handler`，支持全局和路由级 |
+| 错误映射 | 业务错误 → HTTP 状态码 + 统一 JSON 错误体；默认 404/405 也是 JSON |
+| 标准中间件 | `func(http.Handler) http.Handler`，支持全局、Group 和路由级；全局覆盖 404/405 |
+| 错误处理扩展 | 可定制 NotFound/MethodNotAllowed，可选 Recovery 捕获 panic |
 | 路由元数据 | `Routes()` 暴露 Method/Pattern/类型/文档字段 |
 | OpenAPI 3.1 | 独立 adapter，基于 kin-openapi |
 | protobuf 路线 | protoc 插件生成 Handler、注册函数和零反射绑定 |
@@ -37,13 +38,15 @@ related: overview-architecture, core-api, openapi, protoc-plugin
 - 不生成 protobuf 的 OpenAPI；这条路线建议交给 gnostic。
 - 不维护路由树；匹配、优先级、冲突判定都交给 `http.ServeMux`。
 - 不提供 ORM、模板、session、依赖注入、配置加载。
-- 不提供可配置的请求体大小选项；默认 Binder 固定 1 MiB，protobuf 生成绑定不设上限。
+- 不提供自动限流/熔断；Recovery 只负责 panic → 500，日志/上报通过 `RecoveryWithHandler` 接入。
 
 ## 兼容性
 
 - Go 1.27+。
 - 路由 pattern 使用 Go 1.22+ `ServeMux` 语法：`{id}`、`{path...}`、`{$}`。
 - 中间件是标准 `net/http` 形状，可与现有中间件混用。
+- 全局中间件覆盖 404/405 和 `Mux()` 原始 handler；root `Use` 必须在路由注册/服务前调用。
+- 默认 404/405 返回 JSON；`NotFound(nil)` / `MethodNotAllowed(nil)` 可回退标准库文本。
 - 两条路线可以在同一个 Router 中共存，但同一条路由只能用一种绑定模式。
 
 ## 稳定性

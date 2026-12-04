@@ -27,17 +27,19 @@ related: overview-architecture, core-api, binding, rendering, error-mapping, val
 | 改 OpenAPI 适配器 | [openapi](../reference/openapi.md) |
 | 改 protoc 插件 | [protoc-plugin](../reference/protoc-plugin.md)、[ADR 0005](../adr/adr-0005-protobuf-codegen.md) |
 | 改路由匹配/冲突行为 | [ADR 0001](../adr/adr-0001-serve-mux.md)、[ADR 0007](../adr/adr-0007-registration-panic.md) |
-| 改中间件语义 | [core-api](../reference/core-api.md)、[ADR 0008](../adr/adr-0008-middleware-at-registration.md) |
+| 改中间件语义、404/405、Recovery | [core-api](../reference/core-api.md)、[ADR 0009](../adr/adr-0009-global-middleware.md) |
 
 ## 代码地图
 
 | 路径 | 职责 |
 |---|---|
-| `router.go` | Router、Option、注册方法、请求生命周期 |
+| `router.go` | Router、Option、注册方法、请求生命周期、全局中间件 |
 | `route.go` | RouteMeta、ParamSpec/BodySpec、链式 API、BindFunc |
 | `binder.go` | 默认 Binder：tag 模式、显式模式、请求体解码 |
 | `field.go` | 字段路径寻址、类型提取、字符串到字段的转换 |
 | `error.go` | HTTPError、BindError、ValidationError、默认错误映射 |
+| `notfound.go` | 默认 404/405 JSON、自定义 handler、ResponseWriter 包装 |
+| `recovery.go` | Recovery / RecoveryWithHandler |
 | `render.go` | Renderer、JSONRenderer、ProtoJSONRenderer、HandlerContext |
 | `validate.go` | Validator 接口、NopValidator |
 | `adapter/validator` | go-playground/validator v10 适配器 |
@@ -61,7 +63,9 @@ go run ./tools/issue check
 
 - Go 1.27+：注册 API 依赖泛型方法。
 - 路由冲突必须在启动时 panic，不要加 recover 兜底。
-- 中间件在注册时织入：`Use` 只影响后续路由；`WithMiddleware` 是 `New` 的选项，天然在注册前生效。
+- 全局中间件在 `ServeHTTP` 外层执行，覆盖 404/405 和 `Mux()` 原始 handler；root 的 `Use`/`WithMiddleware` 必须在路由注册或首次服务前配置，否则 panic。
+- Group 的 `Use` 是 scoped 中间件，注册该组路由后调用会 panic。
+- 默认 404/405 是 JSON；改默认行为时要同步错误文档和测试。
 - 三种绑定模式互斥；不要在 tag 模式里混入显式 `Params`/`Body` 的预期。
 - `BindFunc` 优先级高于自定义 `Binder`。
 - 默认 Binder 的 JSON 请求体上限是 1 MiB；protobuf 生成绑定不应用该上限。

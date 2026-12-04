@@ -7,12 +7,12 @@ area: errors
 owners: shen
 updated: 2026-12-04
 review_after: 2027-03-01
-related: core-api, rendering, validation, adr-0002-grpc-handler-signature
+related: core-api, rendering, validation, adr-0002-grpc-handler-signature, adr-0009-global-middleware
 ---
 
 # 错误映射
 
-> TL;DR: handler 返回 error，Router 用 `ErrorMapper` 转成状态码 + `ErrorBody`；默认 400/413/422/504/499/500 有固定规则，5xx 不泄露内部细节。
+> TL;DR: handler 返回 error，Router 用 `ErrorMapper` 转成状态码 + `ErrorBody`；默认 400/413/422/504/499/500 有固定规则，5xx 不泄露内部细节；未匹配的 404/405 默认也返回 JSON。
 > 适用：当前 main 分支 ｜ 负责人：shen ｜ 最后核对：2026-12-04
 
 ## 结论
@@ -37,6 +37,20 @@ related: core-api, rendering, validation, adr-0002-grpc-handler-signature
 - `HTTPError` 的 5xx 响应也会隐藏 `err.Error()`；需要暴露细节时使用自定义 `ErrorMapper`。
 - 普通 5xx 只返回 `http.StatusText(code)`，原始错误应写日志。
 - 错误响应固定 `Content-Type: application/json; charset=utf-8`，并会应用 `HandlerContext` 里设置的头。
+
+## 未匹配路由
+
+这类响应不经过 `ErrorMapper`，由 Router 的 NotFound/405 处理器直接生成：
+
+| 场景 | 状态码 | code |
+|---|---|---|
+| 没有匹配的 pattern | 404 | `not_found` |
+| 路径存在但方法不匹配 | 405 | `method_not_allowed`（保留 `Allow` header） |
+
+- 默认是 JSON；`WithNotFoundHandler` / `WithMethodNotAllowedHandler` 或 `Router.NotFound` / `Router.MethodNotAllowed` 可定制。
+- 传 `nil` 恢复 `net/http` 的纯文本响应。
+- 全局中间件覆盖 404/405；业务 handler 自己返回的 404/405 不会被拦截。
+- `Recovery` 捕获 panic 后默认返回 500 `ErrorBody{Code: "internal"}`，同样不走 `ErrorMapper`。
 
 ## 错误类型
 
@@ -90,7 +104,7 @@ go test ./...
 (cd adapter/validator && go test ./...)
 ```
 
-覆盖点：`TestHTTPError_MapsStatusCode`、`TestHTTPError_5xxHidesMessage`、`TestHTTPError_4xxKeepsMessage`、`TestMaxBodyBytes_DefaultOversize`、`TestMaxBodyBytes_CustomLimitAndChunkedBody`、`TestJSONBody_TrailingDataRejected`、`TestPOST_ValidationFailure`、`TestPOST_StrictBodyRejectsUnknownField`、`adapter/validator` 的 `TestInvalid_StatusMapping`。
+覆盖点：`TestHTTPError_MapsStatusCode`、`TestHTTPError_5xxHidesMessage`、`TestHTTPError_4xxKeepsMessage`、`TestMaxBodyBytes_DefaultOversize`、`TestMaxBodyBytes_CustomLimitAndChunkedBody`、`TestJSONBody_TrailingDataRejected`、`TestGlobalMiddlewareRunsOnNotFoundAndMethodNotAllowed`、`TestCustomNotFoundAndMethodNotAllowed`、`TestNotFoundNilFallsBackToStdlib`、`TestRecovery`、`TestRecoveryWithHandler`、`TestPOST_ValidationFailure`、`TestPOST_StrictBodyRejectsUnknownField`、`adapter/validator` 的 `TestInvalid_StatusMapping`。
 
 ## 相关
 

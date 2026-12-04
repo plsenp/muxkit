@@ -92,7 +92,7 @@ protobuf well-known types 只对三个类型做特殊处理（按类型全名匹
 
 - 成功响应固定 200；handler 里 `SetStatus(201)` 不会反映到文档。
 - requestBody 固定 `application/json`；form/multipart 不会生成对应 content。
-- `Serve` 直接使用底层 `Mux`，绕过 Router 的中间件、绑定、错误映射和 `HandlerContext`。
+- `Serve` 直接使用底层 `Mux`，只经过全局中间件；绕过路由级中间件、绑定、错误映射和 `HandlerContext`。
 - protobuf 路线的参数映射写在 `google.api.http` 里，kinopenapi 的反射推导看不到；用 `WithRouteFilter` 排除，文档交给 gnostic。
 - 不支持安全方案、回调、links 等 OpenAPI 特性；需要时对 `Build` 返回的文档做后处理。
 

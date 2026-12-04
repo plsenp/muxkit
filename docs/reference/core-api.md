@@ -7,12 +7,12 @@ area: core
 owners: shen
 updated: 2026-12-04
 review_after: 2027-03-01
-related: binding, rendering, error-mapping, validation, adr-0001-serve-mux, adr-0002-grpc-handler-signature, adr-0003-generic-method-registration, adr-0007-registration-panic, adr-0008-middleware-at-registration
+related: binding, rendering, error-mapping, validation, adr-0001-serve-mux, adr-0002-grpc-handler-signature, adr-0003-generic-method-registration, adr-0007-registration-panic, adr-0008-middleware-at-registration, adr-0009-global-middleware
 ---
 
 # 核心 API
 
-> TL;DR: `muxkit.New()` 得到 `*Router`；`r.GET/POST/...` 是泛型方法，Req/Resp 从 handler 推断；`Route` 链式补充元数据和路由级覆盖；中间件在注册时织入。
+> TL;DR: `muxkit.New()` 得到 `*Router`；`r.GET/POST/...` 是泛型方法，Req/Resp 从 handler 推断；`Route` 链式补充元数据和路由级覆盖；全局中间件在 `ServeHTTP` 外层执行并覆盖 404/405。
 > 适用：当前 main 分支 ｜ 负责人：shen ｜ 最后核对：2026-12-04
 
 ## 结论
@@ -23,6 +23,7 @@ related: binding, rendering, error-mapping, validation, adr-0001-serve-mux, adr-
 |---|---|---|
 | `HandlerFunc[Req, Resp]` | `func(context.Context, *Req) (*Resp, error)` | 唯一支持的 handler 形状，与 gRPC 一元方法一致 |
 | `Middleware` | `func(http.Handler) http.Handler` | 标准 net/http 中间件 |
+| `PanicHandler` | `func(http.ResponseWriter, *http.Request, any)` | `RecoveryWithHandler` 的自定义回调 |
 | `Router` | 包装 `*http.ServeMux` | 注册、分组、中间件、请求生命周期 |
 | `Route[Req, Resp]` | 注册返回值 | 链式补充文档字段和路由级覆盖 |
 | `RouteMeta` | 单条路由元数据 | 绑定、OpenAPI、自定义生成器读取 |
@@ -41,22 +42,26 @@ r := muxkit.New()
 | Validator | `NopValidator` | `WithValidator`、`Route.Validator` |
 | Renderer | `JSONRenderer` | `WithRenderer`、`Route.Renderer` |
 | ErrorMapper | `DefaultErrorMapper` | `WithErrorMapper` |
-| 中间件 | 空 | `WithMiddleware`、`Use`、注册方法的路由级参数 |
+| 全局中间件 | 空 | `WithMiddleware`、root `Use` |
+| scoped 中间件 | 空 | Group `Use`、注册方法的路由级参数 |
+| NotFound/405 | JSON `not_found` / `method_not_allowed` | `WithNotFoundHandler`、`WithMethodNotAllowedHandler`、`Router.NotFound`、`Router.MethodNotAllowed`；传 nil 回退标准库 |
+| Recovery | 未启用 | `WithMiddleware(muxkit.Recovery())` 或 `RecoveryWithHandler` |
 | strictBody | `true` | `WithStrictBody(false)` |
 
-`Option` 在 `New` 时应用；`Group` 会复制当时的 binder/validator/renderer/error mapper/strictBody/maxBody 和中间件切片。
+`Option` 在 `New` 时应用；`Group` 会复制当时的 binder/validator/renderer/error mapper/strictBody/maxBody 和 **scoped** 中间件。全局中间件只存在于 root，由 `ServeHTTP` 统一执行。
 
 ## Router 方法
 
 | 方法 | 行为 |
 |---|---|
 | `New(opts ...Option) *Router` | 创建 Router，应用默认实现 |
-| `Group(prefix string) *Router` | 派生带前缀的子路由，共享底层 `ServeMux`，复制当时的中间件和配置 |
-| `Use(mws ...Middleware)` | 追加中间件，只影响后续注册的路由 |
+| `Group(prefix string) *Router` | 派生带前缀的子路由，共享底层 `ServeMux`，复制当时的 scoped 中间件和配置 |
+| `Use(mws ...Middleware)` | root 上追加全局中间件；Group 上追加 scoped 中间件。路由注册/首次服务后调用会 panic |
 | `Handle(method, pattern, h, mws...)` | 所有注册方法的实现；method 直接拼进 ServeMux pattern |
 | `GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS` | 便捷注册；`GET` 同时匹配 `HEAD` |
-| `ServeHTTP(w, r)` | 让 Router 成为 `http.Handler` |
-| `Mux() *http.ServeMux` | 暴露底层 Mux，挂非 muxkit handler |
+| `ServeHTTP(w, r)` | 让 Router 成为 `http.Handler`；全局中间件在这里生效 |
+| `NotFound(h)` / `MethodNotAllowed(h)` | 定制未匹配/方法不允许的处理器；传 nil 回退标准库 |
+| `Mux() *http.ServeMux` | 暴露底层 Mux，挂非 muxkit handler；只经过全局中间件 |
 | `Routes() []*RouteMeta` | 返回根 Router 的全部路由元数据，主要给文档生成器 |
 
 `Routes()` 返回内部切片，调用方只读；不要修改元素或追加。
@@ -90,16 +95,52 @@ r := muxkit.New()
 执行顺序：
 
 ```text
-Router 级中间件 → 路由级中间件 → handler
+全局中间件（ServeHTTP）
+  → Group scoped 中间件
+  → 路由级中间件
+  → handler
 ```
 
-- 全局中间件在最外层，`recover`、access log 能兜住路由级中间件自己的问题。
+- 全局中间件通过 `WithMiddleware` 或 root 的 `Use` 配置，在 `ServeHTTP` 外层包裹 `ServeMux`；匹配路由、404/405 和 `Mux()` 原始 handler 都会执行。
+- Group 的 `Use` 是 scoped 中间件，只作用于该 Group 后续注册的路由；Group 创建时复制父 Router 当时的 scoped 中间件，不复制全局中间件。
 - 路由级中间件通过注册方法的可变参数传入，只作用于那一条路由。
-- 中间件在**注册时**包进 handler；`Use` 之后追加不会影响已注册路由，`WithMiddleware` 是 `New` 的选项、天然在注册前生效。
-- `Group` 创建时复制父 Router 当时的中间件；之后父 Router 再 `Use` 不会影响这个 Group。
+- `Use` 在路由注册或首次 `ServeHTTP` 之后调用会 panic；路由注册本身仍可继续（冻结的是中间件配置，不是路由表）。
 - 中间件在绑定之前执行，可以直接短路请求（例如鉴权失败返回 401），不会解析 body。
-- 注意：未匹配的 404/405 由 `ServeMux` 直接处理，不经过 Router 级中间件（当前实现）。
 - 中间件是标准 `net/http` 形状，可以直接复用现有中间件。
+- `Mux()` 挂载的原始 handler 经过全局中间件，但不经过 Group/路由级中间件、绑定或 `ErrorMapper`。
+
+### 404/405
+
+默认 404/405 返回 JSON `ErrorBody`：
+
+- 404：`code: "not_found"`
+- 405：`code: "method_not_allowed"`，保留标准库设置的 `Allow` header
+
+定制方式：
+
+```go
+r.NotFound(func(w http.ResponseWriter, req *http.Request) {
+    http.Error(w, "not found", http.StatusNotFound)
+})
+r.MethodNotAllowed(func(w http.ResponseWriter, req *http.Request) {
+    http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+})
+```
+
+也可以使用 `WithNotFoundHandler` / `WithMethodNotAllowedHandler`。传 `nil` 回退到 `net/http` 的纯文本响应。业务 handler 自己返回的 404/405 不会被拦截——只有 `r.Pattern == ""` 的未匹配响应才会改写。
+
+### Recovery
+
+`Recovery` 是可选全局中间件，默认不启用：
+
+```go
+r := muxkit.New(muxkit.WithMiddleware(muxkit.Recovery()))
+```
+
+- 捕获 panic，返回 500 JSON `code: "internal"`。
+- `http.ErrAbortHandler` 会重新 panic。
+- 需要日志/上报时用 `RecoveryWithHandler`，回调必须自己写响应。
+- panic 发生在响应已写出之后时，无法撤销已经发送的内容。
 
 ## HandlerContext
 
@@ -126,7 +167,7 @@ muxkit.Ctx(ctx).Header().Add("Set-Cookie", "k=v; HttpOnly")
 go test ./...
 ```
 
-覆盖点：`TestMiddlewareOrder_GlobalThenRoute`、`TestRouteLevelMiddleware_IsScoped`、`TestRouteMiddleware_CanShortCircuitBeforeBinding`、`TestDuplicateRoute_Panics`、`TestOverlappingPatterns_MostSpecificWins`、`TestAmbiguousConflict_Panics`、`TestCrossGroupConflict_Panics`、`TestGroup_Prefix`、`TestGroup_PathJoinNormalizesSlashes`、`TestHostPatternPreserved`、`TestHandlerContext_NilSafe`、`TestRoutes_ExposesMetadata`。
+覆盖点：`TestMiddlewareOrder_GlobalThenRoute`、`TestRouteLevelMiddleware_IsScoped`、`TestRouteMiddleware_CanShortCircuitBeforeBinding`、`TestGlobalMiddlewareRunsOnNotFoundAndMethodNotAllowed`、`TestGlobalMiddlewareRunsOnRawMuxHandler`、`TestGlobalMiddlewareRunsOnceForGroupRoute`、`TestUseAfterRoutePanics`、`TestGroupUseAfterRoutePanics`、`TestGroupMiddlewareScoped`、`TestCustomNotFoundAndMethodNotAllowed`、`TestNotFoundNilFallsBackToStdlib`、`TestRecovery`、`TestRecoveryErrAbortHandler`、`TestRecoveryWithHandler`、`TestDuplicateRoute_Panics`、`TestOverlappingPatterns_MostSpecificWins`、`TestAmbiguousConflict_Panics`、`TestCrossGroupConflict_Panics`、`TestGroup_Prefix`、`TestGroup_PathJoinNormalizesSlashes`、`TestHostPatternPreserved`、`TestHandlerContext_NilSafe`、`TestRoutes_ExposesMetadata`。
 
 ## 相关
 
@@ -137,3 +178,5 @@ go test ./...
 - [ADR 0001](../adr/adr-0001-serve-mux.md)
 - [ADR 0002](../adr/adr-0002-grpc-handler-signature.md)
 - [ADR 0003](../adr/adr-0003-generic-method-registration.md)
+- [ADR 0008](../adr/adr-0008-middleware-at-registration.md)
+- [ADR 0009](../adr/adr-0009-global-middleware.md)
