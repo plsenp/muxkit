@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/plsenp/muxkit/internal/reflectx"
+
 	"github.com/go-playground/form/v4"
 )
 
@@ -176,8 +178,12 @@ func (b *defaultBinder) bindExplicit(r *http.Request, st reflect.Value, meta *Ro
 		}
 	}
 
+	var query url.Values
 	for _, p := range meta.Params {
-		vals := paramValues(r, p)
+		if p.In == InQuery && query == nil {
+			query = r.URL.Query()
+		}
+		vals := paramValues(r, p, query)
 		if len(vals) == 0 {
 			continue
 		}
@@ -192,14 +198,14 @@ func (b *defaultBinder) bindExplicit(r *http.Request, st reflect.Value, meta *Ro
 	return nil
 }
 
-func paramValues(r *http.Request, p ParamSpec) []string {
+func paramValues(r *http.Request, p ParamSpec, query url.Values) []string {
 	switch p.In {
 	case InPath:
 		if v := r.PathValue(p.Name); v != "" {
 			return []string{v}
 		}
 	case InQuery:
-		return r.URL.Query()[p.Name]
+		return query[p.Name]
 	case InHeader:
 		return r.Header.Values(p.Name)
 	}
@@ -270,18 +276,14 @@ func pathNamesOf(t reflect.Type) []string {
 		return cached.([]string)
 	}
 	var names []string
-	// use type.Fields instead t.NumField
-	for f := range t.Fields() {
-		if !f.IsExported() {
-			continue
-		}
-		v := f.Tag.Get("path")
+	for _, f := range reflectx.AllFields(t) {
+		v := f.Struct.Tag.Get("path")
 		if v == "" || v == "-" {
 			continue
 		}
 		name, _, _ := strings.Cut(v, ",")
 		if name == "" {
-			name = f.Name
+			name = f.Struct.Name
 		}
 		names = append(names, name)
 	}

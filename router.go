@@ -72,7 +72,16 @@ func WithErrorMapper(f ErrorMapper) Option { return func(r *Router) { r.errMappe
 // 覆盖匹配路由、404/405，以及通过 Mux() 挂载的原始 handler。
 // 必须在注册路由或首次 ServeHTTP 之前配置；之后用 Use 追加会 panic。
 func WithMiddleware(mws ...Middleware) Option {
+	checkMiddlewares(mws)
 	return func(r *Router) { r.globalMws = append(r.globalMws, mws...) }
+}
+
+func checkMiddlewares(mws []Middleware) {
+	for _, mw := range mws {
+		if mw == nil {
+			panic("muxkit: Middleware 不能为 nil")
+		}
+	}
 }
 
 // WithNotFoundHandler 设置未匹配路由的处理器。传 nil 恢复 net/http 默认文本响应。
@@ -178,6 +187,7 @@ func (rt *Router) Use(mws ...Middleware) {
 	if rt.frozen {
 		panic("muxkit: Use must be called before routes are registered or serving starts")
 	}
+	checkMiddlewares(mws)
 	if rt == rt.rootRouter() {
 		rt.globalMws = append(rt.globalMws, mws...)
 		return
@@ -242,6 +252,18 @@ func (rt *Router) Routes() []*RouteMeta { return rt.rootRouter().routes }
 // 执行顺序是：全局中间件（ServeHTTP）→ Group scoped（rt.mws）→ 路由级 mws → handler。
 // 全局在外层，是为了让 recover、access log 这类能兜住路由级中间件自己出的问题。
 func (rt *Router) Handle[Req, Resp any](method, pattern string, h HandlerFunc[Req, Resp], mws ...Middleware) *Route[Req, Resp] {
+	if h == nil {
+		panic("muxkit: handler 不能为 nil")
+	}
+	if method == "" {
+		panic("muxkit: method 不能为空")
+	}
+	if pattern == "" {
+		panic("muxkit: pattern 不能为空")
+	}
+	checkMiddlewares(mws)
+	checkMiddlewares(rt.mws)
+
 	root := rt.rootRouter()
 	rt.frozen = true
 	root.frozen = true
@@ -254,7 +276,6 @@ func (rt *Router) Handle[Req, Resp any](method, pattern string, h HandlerFunc[Re
 		ReqType:  reflect.TypeFor[Req](),
 		RespType: reflect.TypeFor[Resp](),
 	}
-	root.routes = append(root.routes, meta)
 
 	var handler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rt.serve(w, r, h, meta)
@@ -267,6 +288,7 @@ func (rt *Router) Handle[Req, Resp any](method, pattern string, h HandlerFunc[Re
 		handler = rt.mws[i](handler)
 	}
 	rt.mux.Handle(key, handler)
+	root.routes = append(root.routes, meta)
 
 	return &Route[Req, Resp]{meta: meta, router: rt}
 }

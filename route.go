@@ -95,22 +95,34 @@ type Route[Req, Resp any] struct {
 func (r *Route[Req, Resp]) Meta() *RouteMeta { return r.meta }
 
 func (r *Route[Req, Resp]) Path(name, field string) *Route[Req, Resp] {
+	if name == "" || field == "" {
+		panic("muxkit: Path 的参数名和字段路径不能为空")
+	}
 	r.meta.Params = append(r.meta.Params, ParamSpec{In: InPath, Name: name, Field: field})
 	return r
 }
 
 func (r *Route[Req, Resp]) Query(name, field string) *Route[Req, Resp] {
+	if name == "" || field == "" {
+		panic("muxkit: Query 的参数名和字段路径不能为空")
+	}
 	r.meta.Params = append(r.meta.Params, ParamSpec{In: InQuery, Name: name, Field: field})
 	return r
 }
 
 func (r *Route[Req, Resp]) Header(name, field string) *Route[Req, Resp] {
+	if name == "" || field == "" {
+		panic("muxkit: Header 的参数名和字段路径不能为空")
+	}
 	r.meta.Params = append(r.meta.Params, ParamSpec{In: InHeader, Name: name, Field: field})
 	return r
 }
 
 // Body 声明请求体的映射目标。"*" 表示整体映射。
 func (r *Route[Req, Resp]) Body(field string) *Route[Req, Resp] {
+	if field == "" {
+		panic("muxkit: Body 的字段路径不能为空")
+	}
 	r.meta.Body = &BodySpec{Field: field}
 	return r
 }
@@ -150,6 +162,9 @@ func (r *Route[Req, Resp]) Binder(b Binder) *Route[Req, Resp] {
 // protoc 插件生成的绑定函数走这条路：零反射、零 tag 扫描，
 // path / query / body 的映射全部由 google.api.http 在生成期决定。
 func (r *Route[Req, Resp]) BindFunc(fn func(*http.Request, *Req) error) *Route[Req, Resp] {
+	if fn == nil {
+		panic("muxkit: BindFunc 不能为 nil")
+	}
 	r.meta.bind = typedBinder[Req]{fn: fn}
 	return r
 }

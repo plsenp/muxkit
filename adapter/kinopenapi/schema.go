@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/plsenp/muxkit/internal/reflectx"
+
 	"github.com/getkin/kin-openapi/openapi3"
 )
 
@@ -132,12 +134,9 @@ func (r *schemaResolver) resolve(t reflect.Type, nullable bool) *openapi3.Schema
 
 func (r *schemaResolver) structSchema(t reflect.Type) *openapi3.Schema {
 	s := openapi3.NewObjectSchema()
-	for i := 0; i < t.NumField(); i++ {
-		f := t.Field(i)
-		if !f.IsExported() || skipped(f) {
-			continue
-		}
-		name := jsonName(f)
+	for _, rf := range reflectx.Fields(t) {
+		f := rf.Struct
+		name := rf.Name
 		fs := r.Resolve(f.Type)
 		if d := f.Tag.Get("doc"); d != "" && fs.Value != nil {
 			fs.Value.Description = d
@@ -214,11 +213,6 @@ func copySchema(s *openapi3.Schema) *openapi3.Schema {
 		cp.Type = &types
 	}
 	return &cp
-}
-
-func skipped(f reflect.StructField) bool {
-	tag, _, _ := strings.Cut(f.Tag.Get("json"), ",")
-	return tag == "-"
 }
 
 func hasValidateRule(f reflect.StructField, want string) bool {

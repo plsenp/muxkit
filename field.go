@@ -7,15 +7,35 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
+
+	"github.com/plsenp/muxkit/internal/reflectx"
 )
 
 var textUnmarshalerType = reflect.TypeFor[encoding.TextUnmarshaler]()
 
+type fieldPathKey struct {
+	t    reflect.Type
+	path string
+}
+
+type fieldPathResult struct {
+	index []int
+	err   error
+}
+
+var fieldPathCache sync.Map // fieldPathKey -> fieldPathResult
+
 // fieldByPath 按 "a.b.c" 形式定位字段。沿途遇到 nil 指针会自动分配，
 // 这样 protobuf 的嵌套 message / optional 字段可以被直接写入。
 func fieldByPath(v reflect.Value, path string) (reflect.Value, error) {
+	index, err := fieldIndexPath(v.Type(), path)
+	if err != nil {
+		return reflect.Value{}, err
+	}
+
 	cur := v
-	for _, seg := range strings.Split(path, ".") {
+	for i, idx := range index {
 		for cur.Kind() == reflect.Pointer {
 			if cur.IsNil() {
 				if !cur.CanSet() {
@@ -26,37 +46,56 @@ func fieldByPath(v reflect.Value, path string) (reflect.Value, error) {
 			cur = cur.Elem()
 		}
 		if cur.Kind() != reflect.Struct {
-			return reflect.Value{}, fmt.Errorf("muxkit: 路径 %q 中 %q 不是结构体", path, seg)
+			return reflect.Value{}, fmt.Errorf("muxkit: 路径 %q 的字段不是结构体", path)
 		}
-		f := cur.FieldByName(seg)
-		if !f.IsValid() {
-			f = fieldByJSONName(cur, seg)
-		}
-		if !f.IsValid() {
-			return reflect.Value{}, fmt.Errorf("muxkit: 找不到字段 %q（路径 %q）", seg, path)
-		}
-		if !f.CanSet() {
-			return reflect.Value{}, fmt.Errorf("muxkit: 字段 %q 不可写（路径 %q）", seg, path)
+		f := cur.Field(idx)
+		if i == len(index)-1 {
+			if !f.CanSet() {
+				return reflect.Value{}, fmt.Errorf("muxkit: 字段路径 %q 不可写", path)
+			}
+			return f, nil
 		}
 		cur = f
 	}
 	return cur, nil
 }
 
-// fieldByJSONName 允许用 json tag 的名字寻址，方便 codegen 直接吐 wire name。
-func fieldByJSONName(st reflect.Value, name string) reflect.Value {
-	t := st.Type()
-	for i := 0; i < t.NumField(); i++ {
-		f := t.Field(i)
-		if !f.IsExported() {
-			continue
-		}
-		tag, _, _ := strings.Cut(f.Tag.Get("json"), ",")
-		if tag == name {
-			return st.Field(i)
-		}
+func fieldIndexPath(t reflect.Type, path string) ([]int, error) {
+	key := fieldPathKey{t: t, path: path}
+	if cached, ok := fieldPathCache.Load(key); ok {
+		res := cached.(fieldPathResult)
+		return res.index, res.err
 	}
-	return reflect.Value{}
+	index, err := buildFieldIndexPath(t, path)
+	fieldPathCache.Store(key, fieldPathResult{index: index, err: err})
+	return index, err
+}
+
+func buildFieldIndexPath(t reflect.Type, path string) ([]int, error) {
+	cur := t
+	var out []int
+	for _, seg := range strings.Split(path, ".") {
+		for cur.Kind() == reflect.Pointer {
+			cur = cur.Elem()
+		}
+		if cur.Kind() != reflect.Struct {
+			return nil, fmt.Errorf("muxkit: 路径 %q 中 %q 不是结构体", path, seg)
+		}
+		f, index, ok := reflectx.LookupAll(cur, seg)
+		if !ok {
+			// 兼容显式写嵌入字段名（如 Base.ID）：AllFields 展开了匿名嵌入，
+			// 直接 FieldByName 仍能找到嵌入字段本身。
+			if sf, found := cur.FieldByName(seg); found {
+				f, index, ok = sf, sf.Index, true
+			}
+		}
+		if !ok {
+			return nil, fmt.Errorf("muxkit: 找不到字段 %q（路径 %q）", seg, path)
+		}
+		out = append(out, index...)
+		cur = f.Type
+	}
+	return out, nil
 }
 
 // FieldType 按 "a.b.c" 形式的字段路径取类型。
@@ -67,42 +106,18 @@ func FieldType(t reflect.Type, path string) (reflect.Type, error) {
 
 // typeByPath 是 fieldByPath 的类型层版本，供 OpenAPI 生成参数 schema 时使用。
 func typeByPath(t reflect.Type, path string) (reflect.Type, error) {
+	index, err := fieldIndexPath(t, path)
+	if err != nil {
+		return nil, err
+	}
 	cur := t
-	for _, seg := range strings.Split(path, ".") {
+	for _, idx := range index {
 		for cur.Kind() == reflect.Pointer {
 			cur = cur.Elem()
 		}
-		if cur.Kind() != reflect.Struct {
-			return nil, fmt.Errorf("muxkit: 路径 %q 中 %q 不是结构体", path, seg)
-		}
-		f, ok := cur.FieldByName(seg)
-		if !ok {
-			if jf := structFieldByJSONName(cur, seg); jf != nil {
-				f = *jf
-				ok = true
-			}
-		}
-		if !ok {
-			return nil, fmt.Errorf("muxkit: 找不到字段 %q（路径 %q）", seg, path)
-		}
-		cur = f.Type
+		cur = cur.Field(idx).Type
 	}
 	return cur, nil
-}
-
-func structFieldByJSONName(t reflect.Type, name string) *reflect.StructField {
-	for i := 0; i < t.NumField(); i++ {
-		f := t.Field(i)
-		if !f.IsExported() {
-			continue
-		}
-		tag, _, _ := strings.Cut(f.Tag.Get("json"), ",")
-		if tag == name {
-			sf := f
-			return &sf
-		}
-	}
-	return nil
 }
 
 // setFieldValue 把若干字符串写入目标值。

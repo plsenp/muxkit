@@ -13,11 +13,13 @@ package kinopenapi
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"reflect"
 	"strings"
 
 	"github.com/plsenp/muxkit"
+	"github.com/plsenp/muxkit/internal/reflectx"
 
 	"github.com/getkin/kin-openapi/openapi3"
 )
@@ -106,18 +108,22 @@ func Build(r *muxkit.Router, info *openapi3.Info, opts ...Option) (*openapi3.T, 
 	return doc, nil
 }
 
-// Serve 把文档挂到一个 GET 路由上，随代码更新，不需要额外构建步骤。
+// Serve 在调用时构建一次文档，把缓存的 JSON 挂到一个 GET 路由上。
+//
+// 必须在所有 muxkit 路由注册完成后调用；之后再注册路由不会反映到文档。
+// 构建或序列化失败会在启动阶段 panic，避免把坏文档留到线上。
 func Serve(r *muxkit.Router, pattern string, info *openapi3.Info, opts ...Option) {
-	r.Mux().HandleFunc("GET "+pattern, func(w http.ResponseWriter, req *http.Request) {
-		doc, err := Build(r, info, opts...)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
+	doc, err := Build(r, info, opts...)
+	if err != nil {
+		panic(fmt.Sprintf("muxkit/kinopenapi: 构建 OpenAPI 文档失败: %v", err))
+	}
+	data, err := json.Marshal(doc)
+	if err != nil {
+		panic(fmt.Sprintf("muxkit/kinopenapi: 序列化 OpenAPI 文档失败: %v", err))
+	}
+	r.Mux().HandleFunc("GET "+pattern, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		if err := json.NewEncoder(w).Encode(doc); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-		}
+		_, _ = w.Write(data)
 	})
 }
 
@@ -207,11 +213,8 @@ func paramsFromTags(t reflect.Type, res *schemaResolver) []*openapi3.Parameter {
 		return nil
 	}
 	var out []*openapi3.Parameter
-	for i := 0; i < t.NumField(); i++ {
-		f := t.Field(i)
-		if !f.IsExported() {
-			continue
-		}
+	for _, rf := range reflectx.AllFields(t) {
+		f := rf.Struct
 		var in muxkit.ParamIn
 		switch {
 		case f.Tag.Get("path") != "":
