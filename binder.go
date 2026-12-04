@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"reflect"
 	"strings"
@@ -33,18 +34,21 @@ type defaultBinder struct {
 	strict    bool
 }
 
-func newDefaultBinder(strict bool) *defaultBinder {
+func newDefaultBinder(strict bool, maxBody int64) *defaultBinder {
 	tagged := func(tag string) *form.Decoder {
 		d := form.NewDecoder()
 		d.SetTagName(tag)
 		return d
+	}
+	if maxBody <= 0 {
+		maxBody = DefaultMaxBodyBytes
 	}
 	return &defaultBinder{
 		pathDec:   tagged("path"),
 		queryDec:  tagged("query"),
 		headerDec: tagged("header"),
 		formDec:   tagged("form"),
-		maxBody:   DefaultMaxBodyBytes,
+		maxBody:   maxBody,
 		strict:    strict,
 	}
 }
@@ -102,11 +106,54 @@ func (b *defaultBinder) bindByTag(r *http.Request, st reflect.Value, meta *Route
 		}
 	}
 	if len(r.Header) > 0 {
-		if err := b.headerDec.Decode(dst, url.Values(r.Header)); err != nil {
+		if err := b.headerDec.Decode(dst, headerValuesOf(st.Type(), r.Header)); err != nil {
 			return &BindError{Err: err}
 		}
 	}
 	return nil
+}
+
+// headerValuesOf 在原始 header map 上为 header tag 建立别名。
+// http.Header 的 key 是 canonical 形式，而 tag 可能写成小写；form 解码器按
+// tag 精确查表，所以这里把 tag 名也映射到同一组值，保证 header 匹配大小写不敏感。
+func headerValuesOf(t reflect.Type, h http.Header) url.Values {
+	vals := make(url.Values, len(h))
+	for k, vs := range h {
+		vals[k] = vs
+	}
+	addHeaderTagAliases(vals, t, h, map[reflect.Type]bool{})
+	return vals
+}
+
+func addHeaderTagAliases(vals url.Values, t reflect.Type, h http.Header, seen map[reflect.Type]bool) {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t.Kind() != reflect.Struct || seen[t] {
+		return
+	}
+	seen[t] = true
+
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		if f.Anonymous {
+			addHeaderTagAliases(vals, f.Type, h, seen)
+		}
+		if !f.IsExported() {
+			continue
+		}
+		tag := f.Tag.Get("header")
+		if tag == "" || tag == "-" {
+			continue
+		}
+		name, _, _ := strings.Cut(tag, ",")
+		if name == "" {
+			name = f.Name
+		}
+		if vs := h.Values(textproto.CanonicalMIMEHeaderKey(name)); len(vs) > 0 {
+			vals[name] = vs
+		}
+	}
 }
 
 // bindExplicit 按路由上声明的 Params / Body 绑定，用于结构体不在自己控制下的场景。
@@ -163,6 +210,12 @@ func (b *defaultBinder) decodeBody(r *http.Request, dst any) error {
 	if r.Body == nil || r.ContentLength == 0 {
 		return nil
 	}
+	if b.maxBody > 0 {
+		if r.ContentLength > b.maxBody {
+			return &BindError{Err: &http.MaxBytesError{Limit: b.maxBody}}
+		}
+		r.Body = http.MaxBytesReader(nil, r.Body, b.maxBody)
+	}
 	mt, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";")
 	mt = strings.TrimSpace(mt)
 
@@ -186,15 +239,19 @@ func (b *defaultBinder) decodeBody(r *http.Request, dst any) error {
 		return nil
 
 	case "application/json", "":
-		var src io.Reader = r.Body
-		if b.maxBody > 0 {
-			src = io.LimitReader(r.Body, b.maxBody)
-		}
-		dec := json.NewDecoder(src)
+		dec := json.NewDecoder(r.Body)
 		if b.strict {
 			dec.DisallowUnknownFields()
 		}
 		if err := dec.Decode(dst); err != nil && !errors.Is(err, io.EOF) {
+			return &BindError{Err: err}
+		}
+		// 一个请求体只能有一个 JSON 值；尾随数据通常是客户端拼接错误。
+		var extra any
+		if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+			if err == nil {
+				return &BindError{Err: errors.New("muxkit: 请求体包含多个 JSON 值")}
+			}
 			return &BindError{Err: err}
 		}
 		return nil

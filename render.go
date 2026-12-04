@@ -26,7 +26,8 @@ func (f RendererFunc) Render(w http.ResponseWriter, r *http.Request, v any) erro
 // JSONRenderer 是默认实现：写 application/json，并尊重 HandlerContext 里设的状态码。
 type JSONRenderer struct{}
 
-// Render 实现 Renderer。nil 响应（含 typed nil 指针）直接回 204。
+// Render 实现 Renderer。nil 响应（含 typed nil 指针）回 204；
+// 如果 handler 通过 SetStatus 设置了状态码，则使用该状态码。
 //
 // handler 通过 HandlerContext.Header() 设置的头在这里生效 ——
 // 此前只有 writeError 应用它们，成功路径上的 Set-Cookie / Location
@@ -38,7 +39,7 @@ func (JSONRenderer) Render(w http.ResponseWriter, r *http.Request, v any) error 
 	// 「没有响应体」不等于「没有响应头」，登出类接口恰恰只有头有意义。
 	applyCtxHeader(w, r)
 	if isNil(v) {
-		w.WriteHeader(http.StatusNoContent)
+		writeNilResponse(w, r)
 		return nil
 	}
 	b, err := json.Marshal(v)
@@ -65,7 +66,7 @@ func (ProtoJSONRenderer) Render(w http.ResponseWriter, r *http.Request, v any) e
 	}
 	applyCtxHeader(w, r)
 	if isNil(v) {
-		w.WriteHeader(http.StatusNoContent)
+		writeNilResponse(w, r)
 		return nil
 	}
 	b, err := protojson.Marshal(m)
@@ -93,6 +94,16 @@ func writeStatus(w http.ResponseWriter, r *http.Request) {
 	if c := Ctx(r.Context()); c != nil && c.status != 0 {
 		w.WriteHeader(c.status)
 	}
+}
+
+// writeNilResponse 处理无响应体的情况：优先尊重 handler 设置的状态码，
+// 否则按惯例返回 204。
+func writeNilResponse(w http.ResponseWriter, r *http.Request) {
+	if c := Ctx(r.Context()); c != nil && c.status != 0 {
+		w.WriteHeader(c.status)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func isNil(v any) bool {
@@ -150,9 +161,10 @@ func (c *HandlerContext) Status() int {
 }
 
 // Header 返回会被合并进响应头的集合。
+// nil 接收者返回一个可写的临时 header，调用 Add/Set 不会 panic，但也不会被发送。
 func (c *HandlerContext) Header() http.Header {
 	if c == nil {
-		return nil
+		return make(http.Header)
 	}
 	if c.header == nil {
 		c.header = make(http.Header)

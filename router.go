@@ -16,7 +16,9 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"path"
 	"reflect"
+	"strings"
 )
 
 // HandlerFunc 是库唯一支持的 handler 形状，与 grpc 生成的方法签名一致。
@@ -39,6 +41,7 @@ type Router struct {
 	renderer   Renderer
 	errMapper  ErrorMapper
 	strictBody bool
+	maxBody    int64
 }
 
 // Option 配置 Router。
@@ -65,17 +68,30 @@ func WithMiddleware(mws ...Middleware) Option {
 // WithStrictBody 控制请求体是否拒绝未知字段。默认开启。
 func WithStrictBody(strict bool) Option { return func(r *Router) { r.strictBody = strict } }
 
+// WithMaxBodyBytes 设置默认 Binder 的请求体上限（字节）。
+// n <= 0 时恢复为 DefaultMaxBodyBytes。自定义 Binder 不受此选项影响。
+func WithMaxBodyBytes(n int64) Option {
+	return func(r *Router) {
+		if n <= 0 {
+			r.maxBody = DefaultMaxBodyBytes
+			return
+		}
+		r.maxBody = n
+	}
+}
+
 // New 创建 Router。
 func New(opts ...Option) *Router {
 	rt := &Router{
 		mux:        http.NewServeMux(),
 		strictBody: true,
+		maxBody:    DefaultMaxBodyBytes,
 	}
 	for _, o := range opts {
 		o(rt)
 	}
 	if rt.binder == nil {
-		rt.binder = newDefaultBinder(rt.strictBody)
+		rt.binder = newDefaultBinder(rt.strictBody, rt.maxBody)
 	}
 	if rt.validator == nil {
 		rt.validator = NopValidator
@@ -92,9 +108,13 @@ func New(opts ...Option) *Router {
 
 // Group 派生一个带路径前缀的子路由，与主路由共享同一个 ServeMux。
 func (rt *Router) Group(prefix string) *Router {
+	base := rt.prefix
+	if base == "" {
+		base = "/"
+	}
 	return &Router{
 		mux:        rt.mux,
-		prefix:     rt.prefix + prefix,
+		prefix:     joinPaths(base, prefix),
 		root:       rt.rootRouter(),
 		mws:        append([]Middleware{}, rt.mws...),
 		binder:     rt.binder,
@@ -102,7 +122,28 @@ func (rt *Router) Group(prefix string) *Router {
 		renderer:   rt.renderer,
 		errMapper:  rt.errMapper,
 		strictBody: rt.strictBody,
+		maxBody:    rt.maxBody,
 	}
+}
+
+// joinPaths 拼接路径前缀和子 pattern，并规范化重复/缺失的斜杠。
+// 保留 relative 末尾的斜杠，ServeMux 用末尾斜杠表达子树语义。
+// 根路由上不以 / 开头的 pattern 可能是 ServeMux 的 host pattern，原样保留。
+func joinPaths(base, relative string) string {
+	if relative == "" {
+		return base
+	}
+	if base == "" {
+		if !strings.HasPrefix(relative, "/") {
+			return relative
+		}
+		base = "/"
+	}
+	joined := path.Join(base, relative)
+	if strings.HasSuffix(relative, "/") && !strings.HasSuffix(joined, "/") {
+		joined += "/"
+	}
+	return joined
 }
 
 // Use 追加中间件，只在后续注册的路由上生效。
@@ -143,7 +184,7 @@ func (rt *Router) Routes() []*RouteMeta { return rt.rootRouter().routes }
 // 全局在外层，是为了让 recover、access log 这类能兜住路由级中间件自己出的问题。
 func (rt *Router) Handle[Req, Resp any](method, pattern string, h HandlerFunc[Req, Resp], mws ...Middleware) *Route[Req, Resp] {
 	root := rt.rootRouter()
-	full := rt.prefix + pattern
+	full := joinPaths(rt.prefix, pattern)
 	key := method + " " + full
 
 	meta := &RouteMeta{

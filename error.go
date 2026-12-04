@@ -3,6 +3,7 @@ package muxkit
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 )
@@ -99,6 +100,10 @@ func StatusCodeOf(err error) int {
 		return he.StatusCode()
 	}
 
+	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		return http.StatusRequestEntityTooLarge
+	}
+
 	if _, ok := errors.AsType[*BindError](err); ok {
 		return http.StatusBadRequest
 	}
@@ -119,7 +124,18 @@ func StatusCodeOf(err error) int {
 // DefaultErrorMapper 是保守的：5xx 不回传内部错误细节，避免信息泄露。
 func DefaultErrorMapper(r *http.Request, err error) (int, any) {
 	if he, ok := errors.AsType[HTTPError](err); ok {
-		return he.StatusCode(), ErrorBody{Message: he.Error()}
+		code := he.StatusCode()
+		if code >= 500 {
+			return code, ErrorBody{Code: "internal", Message: http.StatusText(code)}
+		}
+		return code, ErrorBody{Message: he.Error()}
+	}
+
+	if me, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		return http.StatusRequestEntityTooLarge, ErrorBody{
+			Code:    "request_too_large",
+			Message: fmt.Sprintf("请求体超过 %d 字节", me.Limit),
+		}
 	}
 
 	if be, ok := errors.AsType[*BindError](err); ok {
